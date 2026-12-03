@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ReTuned Auto Builder</title>
+<style>
+:root{--bg:#f4f1e6;--surface:#fffdf6;--ink:#17231f;--mute:#5b6b63;--line:#cfd6c6;--gold:#9a6b00;--ok:#1d6b3a;--bad:#a22;--code:#e9ecdf;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1a18;--surface:#15251f;--ink:#e6eee4;--mute:#93a79b;--line:#2a3d34;--gold:#f0b94a;--ok:#6fd08c;--bad:#ff8a80;--code:#0a1412}}
+*{box-sizing:border-box}
+html{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Iowan Old Style","Palatino Linotype",Georgia,serif}
+main{max-width:620px;margin:0 auto;padding:20px 16px 56px}
+h1{font-size:30px;line-height:1.1;margin:8px 0 6px}
+.sub,.small{color:var(--mute)}.small{font-size:14px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px;margin:14px 0}
+label{display:block;font-weight:600;margin:12px 0 4px}
+input,select{width:100%;font:inherit;padding:11px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);min-height:44px}
+button{font:inherit;font-weight:700;padding:12px 18px;border-radius:8px;border:0;background:var(--gold);color:#101010;min-height:46px;width:100%;margin-top:14px}
+button.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button:disabled{opacity:.5}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+#log{font:13px/1.5 ui-monospace,Menlo,monospace;background:var(--code);border-radius:8px;padding:12px;white-space:pre-wrap;word-break:break-word;min-height:60px;max-height:340px;overflow:auto}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+a{color:var(--gold)}
+</style>
+</head>
+<body>
+<main>
+<h1>ReTuned Auto Builder</h1>
+<p class="sub">Pick your ROM, tap one button. It sets up a private GitHub repo, uploads the ROM, starts a cloud Mac build and tracks it.</p>
+
+<div class="card">
+<label for="tok">GitHub token (classic, scopes: repo + workflow)</label>
+<input id="tok" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ghp_...">
+<p class="small">Create one at github.com/settings/tokens (Generate new token, classic). It stays in this tab's memory only. Delete the token on GitHub when you're done.</p>
+<label for="rom">Your decrypted USA ROM (.3ds / .cci)</label>
+<input id="rom" type="file" accept=".3ds,.cci">
+<label for="plat">Platform</label>
+<select id="plat"><option value="ios">iPhone / iPad (ios)</option><option value="tvos">Apple TV (tvos)</option></select>
+<label for="repo">Private repo name</label>
+<input id="repo" value="retuned-builder" autocapitalize="off">
+<button id="go" type="button">Build my IPA</button>
+<button id="del" type="button" class="alt" hidden>Delete my ROM from GitHub</button>
+</div>
+
+<div class="card"><div id="log" role="log" aria-live="polite">Waiting.</div><p id="links" class="small"></p></div>
+<p class="small">Unofficial helper, not affiliated with the ReTuned developer. Use only your own legally obtained game. The ROM goes only to your own private repo.</p>
+</main>
+
+<script type="text/plain" id="yml">name: Build ReTuned iOS
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "ReTuned release tag"
+        required: true
+      rom_asset:
+        description: "ROM file name in the rom-store release"
+        required: true
+      platform:
+        description: "ios or tvos"
+        default: "ios"
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Install tools
+        run: brew install cmake ninja
+      - name: Download ReTuned packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${{ inputs.tag }}" --repo OTPR26/Ocarina-ReTuned \
+            --pattern '*-Mac.zip' --pattern '*-iOS-Unsigned.ipa' --pattern '*-tvOS-Unsigned.ipa' --dir dl
+          ls -la dl
+      - name: Download ROM from this private repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download rom-store --repo "${{ github.repository }}" \
+            --pattern "${{ inputs.rom_asset }}" --dir rom
+          ls -la rom
+      - name: Unpack
+        run: |
+          mkdir mac tpl
+          unzip -q dl/*-Mac.zip -d mac
+          if [ "${{ inputs.platform }}" = "tvos" ]; then unzip -q dl/*-tvOS-Unsigned.ipa -d tpl; else unzip -q dl/*-iOS-Unsigned.ipa -d tpl; fi
+          find mac -maxdepth 2 -name "*.app"
+          find tpl -maxdepth 3 -name "*.app"
+      - name: Show prepare options
+        run: |
+          APP="$(find mac -maxdepth 2 -name 'Ocarina ReTuned.app' | head -1)"
+          KIT="$APP/Contents/Resources/setup"
+          "$KIT/python/bin/python3" "$KIT/project/tools/native/prepare_apple_app.py" --help
+      - name: Prepare game
+        run: |
+          APP="$(pwd)/$(find mac -maxdepth 2 -name 'Ocarina ReTuned.app' | head -1)"
+          RES="$APP/Contents/Resources"
+          KIT="$RES/setup"
+          ROM="$(ls rom/* | head -1)"
+          TPL="$(pwd)/$(find tpl -maxdepth 3 -name '*.app' | head -1)"
+          mkdir -p out
+          "$KIT/python/bin/python3" "$KIT/project/tools/native/prepare_apple_app.py" \
+            --kit "$KIT/kit.json" \
+            --host "$APP/Contents/MacOS/retuned-native" \
+            --rom "$(pwd)/$ROM" \
+            --data-root "$(pwd)/work" \
+            --template "$TPL" \
+            --controller-db "$RES/gamecontrollerdb.txt" \
+            --platform "${{ inputs.platform }}" \
+            --output "$(pwd)/out/Ocarina-ReTuned-Prepared.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prepared-ipa
+          path: out/*.ipa
+          retention-days: 1
+</script>
+
+<script>
+(function(){
+var API='https://api.github.com',$=function(i){return document.getElementById(i)};
+var tok='',user='',repo='',relId=null;
+function log(m,c){var d=$('log');if(d.textContent==='Waiting.')d.textContent='';var s=document.createElement('div');if(c)s.className=c;s.textContent=m;d.appendChild(s);d.scrollTop=d.scrollHeight;}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)})}
+function gh(p,o){o=o||{};var h=Object.assign({Authorization:'Bearer '+tok,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},o.headers||{});return fetch(p.indexOf('http')===0?p:API+p,Object.assign({},o,{headers:h}));}
+function js(p,o){o=o||{};if(o.json){o.body=JSON.stringify(o.json);o.headers=Object.assign({'Content-Type':'application/json'},o.headers||{});}return gh(p,o);}
+async function pickTag(){
+  var r=await fetch(API+'/repos/OTPR26/Ocarina-ReTuned/releases?per_page=30');
+  if(!r.ok)throw new Error('Could not read ReTuned releases ('+r.status+')');
+  var list=await r.json();
+  for(var i=0;i<list.length;i++){var n=list[i].assets.map(function(a){return a.name});
+    if(n.some(function(x){return /-Mac\.zip$/.test(x)})&&n.some(function(x){return /-iOS-Unsigned\.ipa$/.test(x)}))return list[i].tag_name;}
+  throw new Error('No release with both Mac and iOS packages found');
+}
+async function run(){
+  var f=$('rom').files[0];tok=$('tok').value.trim();repo=$('repo').value.trim()||'retuned-builder';
+  if(!tok){log('Paste your GitHub token first.','bad');return;}
+  if(!f){log('Choose your ROM file first.','bad');return;}
+  $('go').disabled=true;
+  try{
+    var r=await gh('/user');if(!r.ok)throw new Error('Token rejected ('+r.status+'). Check it and its scopes.');
+    user=(await r.json()).login;log('Signed in as '+user,'ok');
+    r=await js('/user/repos',{method:'POST',json:{name:repo,private:true,auto_init:true,description:'ReTuned builder'}});
+    if(r.status===201)log('Created private repo '+repo,'ok');
+    else if(r.status===422)log('Repo '+repo+' already exists, reusing it.');
+    else throw new Error('Repo creation failed ('+r.status+')');
+    r=await gh('/repos/'+user+'/'+repo);var info=await r.json();
+    if(!info.private)throw new Error('Repo is not private. Stopping so your ROM is not exposed.');
+    var branch=info.default_branch||'main';
+    var path='/repos/'+user+'/'+repo+'/contents/.github/workflows/build.yml';
+    var sha;r=await gh(path);if(r.ok)sha=(await r.json()).sha;
+    var body={message:'Add build workflow',content:btoa($('yml').textContent),branch:branch};if(sha)body.sha=sha;
+    r=await js(path,{method:'PUT',json:body});if(!r.ok)throw new Error('Could not write workflow ('+r.status+'). Does the token have the workflow scope?');
+    log('Workflow file ready','ok');
+    var tag=await pickTag();log('Using ReTuned release '+tag);
+    r=await gh('/repos/'+user+'/'+repo+'/releases/tags/rom-store');var rel;
+    if(r.ok)rel=await r.json();else{r=await js('/repos/'+user+'/'+repo+'/releases',{method:'POST',json:{tag_name:'rom-store',name:'rom-store',prerelease:true}});if(!r.ok)throw new Error('Could not create release ('+r.status+')');rel=await r.json();}
+    relId=rel.id;$('del').hidden=false;
+    var name=f.name.replace(/[^A-Za-z0-9._-]/g,'_');
+    var have=(rel.assets||[]).some(function(a){return a.name===name&&a.state==='uploaded'});
+    if(have)log('ROM already uploaded, skipping.');
+    else{
+      log('Uploading ROM ('+Math.round(f.size/1048576)+' MB). Keep this tab open and the screen on.');
+      try{
+        r=await gh('https://uploads.github.com/repos/'+user+'/'+repo+'/releases/'+relId+'/assets?name='+encodeURIComponent(name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f});
+        if(!r.ok)throw new Error('status '+r.status);
+        log('ROM uploaded','ok');
+      }catch(e){
+        log('Upload failed here ('+e.message+'). Attach the ROM yourself: open github.com/'+user+'/'+repo+'/releases, edit the rom-store release, attach the file, save. Then press Build again.','bad');
+        $('links').innerHTML='<a href="https://github.com/'+user+'/'+repo+'/releases" target="_blank" rel="noopener">Open releases</a>';
+        $('go').disabled=false;return;
+      }
+    }
+    log('Starting build...');var ok=false;
+    for(var t=0;t<8&&!ok;t++){
+      r=await js('/repos/'+user+'/'+repo+'/actions/workflows/build.yml/dispatches',{method:'POST',json:{ref:branch,inputs:{tag:tag,rom_asset:name,platform:$('plat').value}}});
+      if(r.status===204)ok=true;else await sleep(5000);
+    }
+    if(!ok)throw new Error('Could not start the workflow ('+r.status+')');
+    log('Build started on a cloud Mac','ok');
+    await watch(branch);
+  }catch(e){log(String(e.message||e),'bad');}
+  $('go').disabled=false;
+}
+async function watch(){
+  var since=Date.now()-60000,runId=null,last='';
+  for(var i=0;i<400;i++){
+    await sleep(15000);
+    var r=await gh('/repos/'+user+'/'+repo+'/actions/runs?event=workflow_dispatch&per_page=5');if(!r.ok)continue;
+    var runs=(await r.json()).workflow_runs.filter(function(x){return Date.parse(x.created_at)>=since});
+    if(!runs.length)continue;var run=runs[0];runId=run.id;
+    var s=run.status+(run.conclusion?' / '+run.conclusion:'');
+    $('links').innerHTML='<a href="'+run.html_url+'" target="_blank" rel="noopener">Open this run on GitHub</a>';
+    if(s!==last){log('Build: '+s);last=s;}
+    if(run.status==='completed'){
+      if(run.conclusion==='success'){log('Done. Open the run page, scroll to Artifacts, download prepared-ipa, unzip in Files, then install the IPA with SideStore.','ok');
+        await tryDownload(runId);}
+      else log('Build failed. Open the run, tap the failed step and send me its log text.','bad');
+      return;}
+  }
+  log('Still running after a long time. Check the run page.','bad');
+}
+async function tryDownload(id){
+  try{
+    var r=await gh('/repos/'+user+'/'+repo+'/actions/runs/'+id+'/artifacts');var a=(await r.json()).artifacts[0];if(!a)return;
+    var z=await gh(a.archive_download_url);if(!z.ok)throw new Error('x');
+    var b=await z.blob();var u=URL.createObjectURL(b);
+    $('links').innerHTML+=' &middot; <a href="'+u+'" download="prepared-ipa.zip">Download prepared-ipa.zip</a>';
+  }catch(e){log('Direct download unavailable here; use the run page link.');}
+}
+$('go').addEventListener('click',run);
+$('del').addEventListener('click',async function(){
+  if(!relId||!confirm('Delete the ROM release from your GitHub repo?'))return;
+  var r=await gh('/repos/'+user+'/'+repo+'/releases/'+relId,{method:'DELETE'});
+  log(r.status===204?'ROM deleted from GitHub.':'Delete failed ('+r.status+')',r.status===204?'ok':'bad');
+});
+})();
+</script>
+</body>
+</html>
